@@ -6,6 +6,19 @@
   The package name stays `zodb-s3blobs`.
 - Rename the ty rule `unresolved-import` to `import-not-found`, which current ty versions use.
 
+- Write blob cache entries atomically. `S3BlobCache.put()` copied the blob
+  straight to its final path. A concurrent `get()` for the same blob could
+  return a file that was still being written, and a worker killed in the
+  middle of the copy left a truncated file under its final name. A ZODB
+  export (Zope copy/paste) that read such a file failed on import with
+  `OverflowError` or `ExportError: Truncated export file`. `put()` now copies
+  into a `.partial` file in the same directory and renames it into place.
+  Cache cleanup removes `.partial` files that nothing has written to for an
+  hour. Two races between `put()` and a cleanup that runs at the same time
+  are fixed as well: the size is read before the file gets its final name,
+  and the directory is created again when it is gone.
+  Fixes #36.
+
 ## 1.2.1
 
 - Log why blob downloads fail. Every failed attempt on the download client

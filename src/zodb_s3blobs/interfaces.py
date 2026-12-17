@@ -27,7 +27,11 @@ class IS3BlobCache(Interface):
         """Return cached file path or None."""
 
     def put(oid, tid, source_path):
-        """Copy source file into cache."""
+        """Copy source file into cache and return the cached path.
+
+        The entry appears complete or not at all: a concurrent ``get()``
+        never returns a file that is still being written.
+        """
 
     def notify_loaded(byte_count):
         """Track loaded bytes and trigger cleanup if threshold exceeded."""
