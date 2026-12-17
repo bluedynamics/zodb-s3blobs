@@ -2,6 +2,8 @@
 
 ## 1.2.2 (unreleased)
 
+- The README and the package description carry the product name Cloudbrine Database S3 Blobs.
+  The package name stays `zodb-s3blobs`.
 - Rename the ty rule `unresolved-import` to `import-not-found`, which current ty versions use.
 
 ## 1.2.1
