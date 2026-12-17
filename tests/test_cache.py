@@ -1,3 +1,4 @@
+from pathlib import Path
 from ZODB.utils import p64
 from zodb_s3blobs.cache import S3BlobCache
 from zodb_s3blobs.interfaces import IS3BlobCache
@@ -58,6 +59,38 @@ class TestGetPut:
         with open(result, "rb") as f:
             assert len(f.read()) == 42
 
+    def test_put_is_invisible_until_copy_completes(self, cache, tmp_path, monkeypatch):
+        source = _write_blob(tmp_path, "source.bin", size=42)
+        oid = _make_oid(1)
+        tid = _make_tid(1)
+
+        def copy_with_reader(source_path, destination):
+            blob = Path(source_path).read_bytes()
+            with open(destination, "wb") as dest:
+                dest.write(blob[:20])
+                dest.flush()
+                assert cache.get(oid, tid) is None
+                dest.write(blob[20:])
+
+        monkeypatch.setattr("zodb_s3blobs.cache.shutil.copy2", copy_with_reader)
+        cached = cache.put(oid, tid, source)
+        assert Path(cached).read_bytes() == b"x" * 42
+
+    def test_failed_copy_removes_partial_file(self, cache, tmp_path, monkeypatch):
+        source = _write_blob(tmp_path, "source.bin")
+        oid = _make_oid(1)
+        tid = _make_tid(1)
+
+        def fail_copy(source_path, destination):
+            Path(destination).write_bytes(b"incomplete")
+            raise OSError("copy interrupted")
+
+        monkeypatch.setattr("zodb_s3blobs.cache.shutil.copy2", fail_copy)
+        with pytest.raises(OSError, match="copy interrupted"):
+            cache.put(oid, tid, source)
+        assert cache.get(oid, tid) is None
+        assert not list(Path(cache.cache_dir).rglob("*.partial"))
+
     def test_put_creates_subdirectory(self, cache, tmp_path):
         blob_path = _write_blob(tmp_path, "blob2.bin")
         oid = _make_oid(42)
@@ -100,6 +133,19 @@ class TestGetPut:
 
 
 class TestEviction:
+    def test_cleanup_removes_only_stale_partials(self, cache, monkeypatch):
+        partial = Path(cache.cache_dir) / "interrupted.partial"
+        partial.write_bytes(b"fragment")
+        ctime = partial.stat().st_ctime
+
+        monkeypatch.setattr("zodb_s3blobs.cache.time.time", lambda: ctime + 60)
+        cache._cleanup()
+        assert partial.exists()
+
+        monkeypatch.setattr("zodb_s3blobs.cache.time.time", lambda: ctime + 3601)
+        cache._cleanup()
+        assert not partial.exists()
+
     def test_cleanup_removes_oldest_files(self, small_cache, tmp_path):
         """Put several files exceeding max_size, verify oldest are removed."""
         oid = _make_oid(1)

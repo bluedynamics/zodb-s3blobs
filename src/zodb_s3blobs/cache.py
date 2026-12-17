@@ -6,10 +6,13 @@ import contextlib
 import logging
 import os
 import shutil
+import tempfile
 import threading
+import time
 
 
 logger = logging.getLogger(__name__)
+_PARTIAL_MAX_AGE = 3600
 
 
 def _hex(data):
@@ -52,8 +55,17 @@ class S3BlobCache:
     def put(self, oid, tid, source_path):
         path = self._blob_path(oid, tid)
         os.makedirs(os.path.dirname(path), exist_ok=True, mode=0o700)
-        shutil.copy2(source_path, path)
-        size = os.path.getsize(path)
+        fd, partial_path = tempfile.mkstemp(
+            suffix=".partial", dir=os.path.dirname(path)
+        )
+        try:
+            os.close(fd)
+            shutil.copy2(source_path, partial_path)
+            size = os.path.getsize(partial_path)
+            os.replace(partial_path, path)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(partial_path)
         self.notify_loaded(size)
         return path
 
@@ -79,15 +91,21 @@ class S3BlobCache:
         """Remove oldest files until total size is under target."""
         try:
             files = []
+            stale_before = time.time() - _PARTIAL_MAX_AGE
             for dirpath, _dirnames, filenames in os.walk(self.cache_dir):
                 for fn in filenames:
-                    if fn.endswith(".blob"):
-                        fp = os.path.join(dirpath, fn)
-                        try:
+                    fp = os.path.join(dirpath, fn)
+                    try:
+                        if fn.endswith(".blob"):
                             st = os.stat(fp)
                             files.append((st.st_atime, st.st_size, fp))
-                        except OSError:
-                            pass
+                        elif (
+                            fn.endswith(".partial")
+                            and os.stat(fp).st_ctime < stale_before
+                        ):
+                            os.unlink(fp)
+                    except OSError:
+                        pass
 
             total_size = sum(size for _, size, _ in files)
             if total_size <= self.max_size:
