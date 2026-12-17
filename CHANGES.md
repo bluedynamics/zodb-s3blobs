@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2 (unreleased)
+
+- Rename the ty rule `unresolved-import` to `import-not-found`, which current ty versions use.
+
 ## 1.2.1
 
 - Log why blob downloads fail. Every failed attempt on the download client
