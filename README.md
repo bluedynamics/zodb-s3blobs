@@ -1,5 +1,7 @@
 # zodb-s3blobs
 
+**Cloudbrine Database S3 Blobs**, part of [Cloudbrine](https://cloudbrine.org/)
+
 Store ZODB blobs in S3-compatible object storage.
 
 ## Features
