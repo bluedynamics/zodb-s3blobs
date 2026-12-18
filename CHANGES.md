@@ -19,6 +19,16 @@
   and the directory is created again when it is gone.
   Fixes #36.
 
+- Do not lose a cache cleanup request. A request that arrived while the
+  cleanup thread was still alive was dropped, even when that thread had
+  already listed the cache and so could not see the blobs that caused the
+  request. The cache then stayed over `cache-size` until the next request,
+  which comes after another 10 % of `cache-size` has been loaded, and a
+  cache that was only read after that stayed over its limit. The running
+  thread now does one more pass for such a request. This also ends the
+  random failures of `test_notify_loaded_triggers_cleanup`.
+  Fixes #40.
+
 ## 1.2.1
 
 - Log why blob downloads fail. Every failed attempt on the download client

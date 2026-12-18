@@ -399,3 +399,115 @@ class TestAbandonedPartialFiles:
         self._run_cleanup(cache)
 
         assert not oversized.exists(), "the cleanup run stopped before evicting"
+
+
+class TestCleanupRequests:
+    """A cleanup request must not get lost while a cleanup runs (#40)."""
+
+    @staticmethod
+    def _hold_first_pass(cache):
+        """Make the first cleanup pass wait, after its work, to be released.
+
+        Returns ``(passes, first_pass_done, release)``.
+        """
+        real_cleanup = cache._cleanup
+        passes = []
+        first_pass_done = threading.Event()
+        release = threading.Event()
+
+        def cleanup_then_wait():
+            real_cleanup()
+            passes.append(cache.current_size())
+            if len(passes) == 1:
+                first_pass_done.set()
+                release.wait(10)
+
+        cache._cleanup = cleanup_then_wait
+        return passes, first_pass_done, release
+
+    def test_request_during_a_running_cleanup_is_not_lost(self, tmp_path):
+        """The running cleanup listed the cache before the later put() calls,
+        so it has to look again."""
+        cache = S3BlobCache(str(tmp_path / "cache"), max_size=500)
+        _passes, first_pass_done, release = self._hold_first_pass(cache)
+        oid = _make_oid(1)
+
+        cache.put(oid, _make_tid(1), _write_blob(tmp_path, "b1.bin", size=200))
+        assert first_pass_done.wait(10), "the first put() started no cleanup"
+        for i in range(2, 6):
+            cache.put(oid, _make_tid(i), _write_blob(tmp_path, f"b{i}.bin", size=200))
+        release.set()
+        cache.wait_for_cleanup()
+
+        assert cache.current_size() <= cache.max_size, "the cache stayed over its limit"
+
+    def test_requests_during_one_pass_cause_one_more_pass(self, tmp_path):
+        cache = S3BlobCache(str(tmp_path / "cache"), max_size=500)
+        passes, first_pass_done, release = self._hold_first_pass(cache)
+
+        cache.notify_loaded(cache.max_size)
+        assert first_pass_done.wait(10), "notify_loaded() started no cleanup"
+        for _ in range(4):
+            cache.notify_loaded(cache.max_size)
+        release.set()
+        cache.wait_for_cleanup()
+
+        assert len(passes) == 2
+
+    def test_request_reaching_a_cleanup_thread_that_is_about_to_end(self, tmp_path):
+        """The thread has found no recorded request and is still alive.  A
+        request in that window needs a new thread."""
+        cache_dir = tmp_path / "cache"
+        cache = S3BlobCache(str(cache_dir), max_size=10)
+        about_to_end = threading.Event()
+        release = threading.Event()
+        real_lock = cache._lock
+
+        class LockThatHoldsTheFirstCleanupThread:
+            def __enter__(self):
+                real_lock.acquire()
+
+            def __exit__(self, *exc_info):
+                real_lock.release()
+                in_cleanup_thread = (
+                    threading.current_thread() is not threading.main_thread()
+                )
+                if in_cleanup_thread and not about_to_end.is_set():
+                    about_to_end.set()
+                    release.wait(10)
+
+        cache._lock = LockThatHoldsTheFirstCleanupThread()
+        cache.notify_loaded(cache.max_size)
+        assert about_to_end.wait(10), "the cleanup thread never took the lock"
+        oversized = cache_dir / "5" / "2.blob"
+        oversized.parent.mkdir()
+        oversized.write_bytes(b"more than ten bytes")
+
+        cache.notify_loaded(cache.max_size)
+        release.set()
+        cache.wait_for_cleanup()
+
+        assert not oversized.exists(), "the request was lost"
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_request_after_a_dead_cleanup_thread_starts_a_new_one(self, tmp_path):
+        """A cleanup thread that died must not block later cleanups."""
+        cache_dir = tmp_path / "cache"
+        cache = S3BlobCache(str(cache_dir), max_size=10)
+        real_cleanup = cache._cleanup
+
+        def die():
+            raise SystemExit  # ends the thread past ``except Exception``
+
+        cache._cleanup = die
+        cache.notify_loaded(cache.max_size)
+        cache.wait_for_cleanup()
+        cache._cleanup = real_cleanup
+        oversized = cache_dir / "5" / "2.blob"
+        oversized.parent.mkdir()
+        oversized.write_bytes(b"more than ten bytes")
+
+        cache.notify_loaded(cache.max_size)
+        cache.wait_for_cleanup()
+
+        assert not oversized.exists(), "no cleanup ran after the thread died"
